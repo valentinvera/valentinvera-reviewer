@@ -6,10 +6,7 @@ name: ${EGRESS_PROJECT_NAME:-valentinvera-reviewer}
 
 services:
   proxy:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: valentinvera-reviewer-egress:${EGRESS_IMAGE_TAG:-1}
+    image: ${EGRESS_PROXY_IMAGE:?set EGRESS_PROXY_IMAGE}
     read_only: true
     cap_drop:
       - ALL
@@ -45,11 +42,21 @@ services:
     pids_limit: 256
     mem_limit: 512m
     cpus: 1
+    # Host-managed secrets and app config next to compose.yml. Never commit .env.
+    env_file:
+      - .env
     # Docker's embedded stub forwards only to this address. Nothing listens on it.
     # The staging client uses one logging resolver instead, so that forward can be observed.
     dns:
       - 127.0.0.1
     environment:
+      PORT: "3000"
+      HOST: 0.0.0.0
+      PUBLIC_URL: https://api.valentinvera.dev
+      DATABASE_PATH: /app/data/reviewer.db
+      GITHUB_PRIVATE_KEY_PATH: /app/secrets/valentinvera-reviewer.pem
+      BACKUP_DIR: /backups
+      TMPDIR: /tmp
       EGRESS_REQUIRED: "1"
       EGRESS_PROXY_URL: http://${PROXY_IP}:3128
       HTTPS_PROXY: http://${PROXY_IP}:3128
@@ -67,15 +74,37 @@ services:
         ipv4_address: ${APP_IP:?set APP_IP}
       ingress:
         ipv4_address: ${INGRESS_UPSTREAM_IP:?set INGRESS_UPSTREAM_IP}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "env",
+          "-u",
+          "HTTPS_PROXY",
+          "-u",
+          "HTTP_PROXY",
+          "-u",
+          "ALL_PROXY",
+          "-u",
+          "https_proxy",
+          "-u",
+          "http_proxy",
+          "-u",
+          "all_proxy",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
     depends_on:
       - proxy
     restart: unless-stopped
 
   ingress:
-    build:
-      context: .
-      dockerfile: Dockerfile.ingress
-    image: valentinvera-reviewer-ingress:${EGRESS_IMAGE_TAG:-1}
+    image: ${EGRESS_INGRESS_IMAGE:?set EGRESS_INGRESS_IMAGE}
     read_only: true
     cap_drop:
       - ALL

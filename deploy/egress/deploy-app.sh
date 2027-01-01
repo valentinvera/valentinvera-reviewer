@@ -1,5 +1,5 @@
 #!/bin/sh
-# Update the production reviewer image without dropping egress.
+# Update the production reviewer, proxy, and ingress images without dropping egress.
 # The host compose file and production.env stay in place. This script does
 # not delete networks, nft tables, backups, or the proxy and relay.
 set -eu
@@ -38,6 +38,8 @@ printf '%s\n' "$sha" | grep -Eq '^[0-9a-f]{7,40}$' || {
 }
 
 image="ghcr.io/valentinvera/valentinvera-reviewer:${sha}"
+proxy_image="ghcr.io/valentinvera/valentinvera-reviewer-egress:${sha}"
+ingress_image="ghcr.io/valentinvera/valentinvera-reviewer-ingress:${sha}"
 env_file="$app_dir/production.env"
 deploy_env="$app_dir/.deploy.env"
 compose_file="$app_dir/compose.yml"
@@ -62,12 +64,20 @@ grep -q 'proxy:' "$compose_file" && grep -q 'ingress:' "$compose_file" || {
   echo "compose.yml has no proxy or relay" >&2
   exit 1
 }
+grep -q 'EGRESS_PROXY_IMAGE' "$compose_file" && grep -q 'EGRESS_INGRESS_IMAGE' "$compose_file" || {
+  echo "compose.yml does not pin proxy and ingress images" >&2
+  exit 1
+}
+if grep -Eq '^[[:space:]]*build:' "$compose_file"; then
+  echo "compose.yml still builds proxy or ingress on the host" >&2
+  exit 1
+fi
 
 env_get() {
   awk -F= -v key="$1" '$1 == key { print substr($0, index($0, "=") + 1); exit }' "$env_file"
 }
 
-for key in EGRESS_PROJECT_NAME EGRESS_IMAGE_TAG REVIEWER_IMAGE REVIEWER_BIND_PORT REVIEWER_DATA_DIR REVIEWER_BACKUP_DIR REVIEWER_SECRETS_DIR PROXY_IP APP_IP APP_IP_RANGE PROXY_EGRESS_IP EGRESS_IP_RANGE APP_BRIDGE EGRESS_BRIDGE INGRESS_BRIDGE PUBLISH_BRIDGE INGRESS_RELAY_IP INGRESS_UPSTREAM_IP INGRESS_IP_RANGE INGRESS_PUBLISH_IP PUBLISH_IP_RANGE INGRESS_LISTEN_PORT; do
+for key in EGRESS_PROJECT_NAME EGRESS_PROXY_IMAGE EGRESS_INGRESS_IMAGE REVIEWER_IMAGE REVIEWER_BIND_PORT REVIEWER_DATA_DIR REVIEWER_BACKUP_DIR REVIEWER_SECRETS_DIR PROXY_IP APP_IP APP_IP_RANGE PROXY_EGRESS_IP EGRESS_IP_RANGE APP_BRIDGE EGRESS_BRIDGE INGRESS_BRIDGE PUBLISH_BRIDGE INGRESS_RELAY_IP INGRESS_UPSTREAM_IP INGRESS_IP_RANGE INGRESS_PUBLISH_IP PUBLISH_IP_RANGE INGRESS_LISTEN_PORT; do
   if [ -z "$(env_get "$key")" ]; then
     echo "production.env is missing $key" >&2
     exit 1
@@ -75,20 +85,32 @@ for key in EGRESS_PROJECT_NAME EGRESS_IMAGE_TAG REVIEWER_IMAGE REVIEWER_BIND_POR
 done
 
 previous_image=$(env_get REVIEWER_IMAGE)
-[ -n "$previous_image" ] || {
-  echo "production.env has no REVIEWER_IMAGE" >&2
+previous_proxy=$(env_get EGRESS_PROXY_IMAGE)
+previous_ingress=$(env_get EGRESS_INGRESS_IMAGE)
+[ -n "$previous_image" ] && [ -n "$previous_proxy" ] && [ -n "$previous_ingress" ] || {
+  echo "production.env is missing a previous image ref" >&2
   exit 1
 }
 
-write_image() {
-  next=$1
+write_images() {
+  next_app=$1
+  next_proxy=$2
+  next_ingress=$3
   dir=$(dirname "$env_file")
   tmp=$(mktemp "$dir/.production.env.XXXXXX")
-  awk -F= -v image="$next" '
-    $1 == "REVIEWER_IMAGE" { print "REVIEWER_IMAGE=" image; next }
+  awk -F= \
+    -v app="$next_app" \
+    -v proxy="$next_proxy" \
+    -v ingress="$next_ingress" '
+    $1 == "REVIEWER_IMAGE" { print "REVIEWER_IMAGE=" app; next }
+    $1 == "EGRESS_PROXY_IMAGE" { print "EGRESS_PROXY_IMAGE=" proxy; next }
+    $1 == "EGRESS_INGRESS_IMAGE" { print "EGRESS_INGRESS_IMAGE=" ingress; next }
     { print }
   ' "$env_file" > "$tmp"
-  if ! grep -q "^REVIEWER_IMAGE=${next}$" "$tmp" || ! grep -q '^REVIEWER_BACKUP_DIR=' "$tmp"; then
+  if ! grep -q "^REVIEWER_IMAGE=${next_app}$" "$tmp" \
+    || ! grep -q "^EGRESS_PROXY_IMAGE=${next_proxy}$" "$tmp" \
+    || ! grep -q "^EGRESS_INGRESS_IMAGE=${next_ingress}$" "$tmp" \
+    || ! grep -q '^REVIEWER_BACKUP_DIR=' "$tmp"; then
     echo "refusing to replace production.env with an incomplete file" >&2
     rm -f "$tmp"
     exit 1
@@ -109,10 +131,21 @@ compose() {
   "$docker_cmd" compose --env-file "$env_file" -f "$compose_file" "$@"
 }
 
+# Recreate only when the compose image name changed. Same digest under a new
+# tag still changes the name, so compare running container Image IDs after pull.
+service_image_id() {
+  cid=$(compose ps -q "$1" 2>/dev/null || true)
+  if [ -z "$cid" ]; then
+    return 0
+  fi
+  "$docker_cmd" inspect -f '{{.Image}}' "$cid" 2>/dev/null || true
+}
+
 restore_previous() {
-  echo "restoring ${previous_image}" >&2
-  write_image "$previous_image"
-  compose --profile app up -d app || echo "restore of the previous image failed" >&2
+  echo "restoring ${previous_image} ${previous_proxy} ${previous_ingress}" >&2
+  write_images "$previous_image" "$previous_proxy" "$previous_ingress"
+  compose up -d proxy ingress || echo "restore of the previous proxy or ingress failed" >&2
+  compose --profile app up -d app || echo "restore of the previous app image failed" >&2
   exit 1
 }
 
@@ -121,6 +154,13 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
 fi
 
 "$docker_cmd" pull "$image"
+"$docker_cmd" pull "$proxy_image"
+"$docker_cmd" pull "$ingress_image"
+
+new_proxy_id=$("$docker_cmd" image inspect -f '{{.Id}}' "$proxy_image")
+new_ingress_id=$("$docker_cmd" image inspect -f '{{.Id}}' "$ingress_image")
+running_proxy_id=$(service_image_id proxy)
+running_ingress_id=$(service_image_id ingress)
 
 # ForceCommand runs as deploy, which cannot nft. Use a narrow NOPASSWD sudoers
 # entry for this exact argv when not already root (see deploy/host/sudoers.d).
@@ -148,8 +188,17 @@ if [ "$(tr -d '[:space:]' < "$ready_dir/ready")" != "reviewer_egress" ]; then
   exit 1
 fi
 
-compose up -d proxy ingress
-write_image "$image"
+write_images "$image" "$proxy_image" "$ingress_image"
+if [ -z "$running_proxy_id" ] || [ -z "$running_ingress_id" ] \
+  || [ "$running_proxy_id" != "$new_proxy_id" ] \
+  || [ "$running_ingress_id" != "$new_ingress_id" ]; then
+  if ! compose up -d proxy ingress; then
+    restore_previous
+  fi
+else
+  # Image IDs match the running containers; keep them and only refresh the env.
+  echo "proxy and ingress image digests unchanged; leaving containers running"
+fi
 if ! compose --profile app up -d app; then
   restore_previous
 fi

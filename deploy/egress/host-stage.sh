@@ -490,9 +490,12 @@ EOF
     --fixture-dst "$(plan_get FIXTURE_IP)/32" \
     > "$stage_dir/squid.conf"
   chmod 0444 "$stage_dir/squid.conf" "$stage_dir/fixture.js" "$stage_dir/health.js" "$stage_dir/client.js" "$stage_dir/dns-sink.js"
+  proxy_image="valentinvera-reviewer-egress:$(plan_get IMAGE_TAG)"
+  ingress_image="valentinvera-reviewer-ingress:$(plan_get IMAGE_TAG)"
   cat > "$env_file" <<EOF
 EGRESS_PROJECT_NAME=$(plan_get PROJECT)
-EGRESS_IMAGE_TAG=$(plan_get IMAGE_TAG)
+EGRESS_PROXY_IMAGE=$proxy_image
+EGRESS_INGRESS_IMAGE=$ingress_image
 REVIEWER_BIND_PORT=$(plan_get PORT)
 REVIEWER_IMAGE=oven/bun:1.4.5
 REVIEWER_DATA_DIR=$stage_dir/empty
@@ -540,7 +543,8 @@ EOF
   if printf '%s\n' "$rendered" | grep -q 'NET_BIND_SERVICE\|network_mode: host\|docker.sock'; then
     stage_fail "rendered compose adds a capability, the host network, or the docker socket"
   fi
-  timeout 600 "$docker_cmd" compose --env-file "$env_file" -f "$root/compose.yml" -f "$root/compose.test.yml" build proxy ingress
+  timeout 600 "$docker_cmd" build -t "$proxy_image" -f "$root/Dockerfile" "$root"
+  timeout 600 "$docker_cmd" build -t "$ingress_image" -f "$root/Dockerfile.ingress" "$root"
   timeout 180 "$docker_cmd" compose --env-file "$env_file" -f "$root/compose.yml" -f "$root/compose.test.yml" up -d proxy fixture client ingress dns
   client_id=$("$docker_cmd" compose --env-file "$env_file" -f "$root/compose.yml" -f "$root/compose.test.yml" ps -q client)
   ingress_id=$("$docker_cmd" compose --env-file "$env_file" -f "$root/compose.yml" -f "$root/compose.test.yml" ps -q ingress)
