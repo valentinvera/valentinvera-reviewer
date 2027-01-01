@@ -6,13 +6,13 @@
 FROM alpine:3.22.8@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63
 
 RUN apk add --no-cache \
-      'busybox=1.37.0-r20' \
-      'busybox-binsh=1.37.0-r20' \
-      'ssl_client=1.37.0-r20' \
-      'musl=1.2.5-r13' \
-      'musl-utils=1.2.5-r13' \
-      'libcrypto3=3.5.9-r0' \
-      'libssl3=3.5.9-r0' \
+      'busybox=1.37.0-r24' \
+      'busybox-binsh=1.37.0-r24' \
+      'ssl_client=1.37.0-r24' \
+      'musl=1.2.5-r14' \
+      'musl-utils=1.2.5-r14' \
+      'libcrypto3=3.5.10-r0' \
+      'libssl3=3.5.10-r0' \
       'zlib=1.4-r0' \
       'acl-libs=2.3.2-r1' \
       'popt=1.19-r4' \
@@ -21,10 +21,10 @@ RUN apk add --no-cache \
       'libgcc=14.2.0-r6' \
       'libstdc++=14.2.0-r6' \
       'squid=6.12-r0' \
-    && apk list -I | grep -qx 'busybox-1.37.0-r20 .*' \
-    && apk list -I | grep -qx 'libssl3-3.5.9-r0 .*' \
-    && apk list -I | grep -qx 'libcrypto3-3.5.9-r0 .*' \
-    && apk list -I | grep -qx 'musl-1.2.5-r13 .*' \
+    && apk list -I | grep -qx 'busybox-1.37.0-r24 .*' \
+    && apk list -I | grep -qx 'libssl3-3.5.10-r0 .*' \
+    && apk list -I | grep -qx 'libcrypto3-3.5.10-r0 .*' \
+    && apk list -I | grep -qx 'musl-1.2.5-r14 .*' \
     && apk list -I | grep -qx 'zlib-1.4-r0 .*' \
     && apk list -I | grep -qx 'squid-6.12-r0 .*' \
     && squid -v | grep -q 'Version 6.12' \
