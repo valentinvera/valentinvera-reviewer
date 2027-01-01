@@ -612,8 +612,12 @@ assert env.get("EGRESS_REQUIRED") == "1", env
 # compose config inlines env_file into environment; the source file is asserted below.
 hc = app.get("healthcheck") or {}
 test = hc.get("test") or []
-assert any("127.0.0.1:3000/health" in str(part) for part in test), test
-assert any("HTTPS_PROXY=" in str(part) for part in test), test
+assert test[:2] == ["CMD", "env"], test
+assert test.count("-u") == 6, test
+for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
+    assert name in test, (name, test)
+assert "bun" in test and "-e" in test, test
+assert "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" in test, test
 assert str(hc.get("interval", "")).startswith("30") or hc.get("interval") == 30000000000, hc
 assert str(hc.get("timeout", "")).startswith("5") or hc.get("timeout") == 5000000000, hc
 assert int(hc.get("retries", 0)) == 3, hc

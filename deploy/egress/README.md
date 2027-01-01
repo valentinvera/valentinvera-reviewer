@@ -348,10 +348,10 @@ curl -fsS http://127.0.0.1:3000/health
 
 The running app image checks the marker only after it is rebuilt with this
 entrypoint. Until then, the unit order is the gate. The app healthcheck in
-`compose.yml` unsets `HTTPS_PROXY`, `HTTP_PROXY`, and `ALL_PROXY` for the
-loopback `/health` fetch. Do not set `NO_PROXY`. Keep the host-managed
-`.env` next to `compose.yml` (GitHub App / AI / queue secrets); it is never
-committed.
+`compose.yml` is exec-form `env -u` for `HTTPS_PROXY`, `HTTP_PROXY`,
+`ALL_PROXY` and their lowercase forms, then `bun -e` fetching loopback
+`/health`. Do not set `NO_PROXY`. Keep the host-managed `.env` next to
+`compose.yml` (GitHub App / AI / queue secrets); it is never committed.
 
 `nftables.service` is disabled on the host and `netfilter-persistent` is not
 installed. Do not enable either. This unit loads `inet reviewer_egress` and
