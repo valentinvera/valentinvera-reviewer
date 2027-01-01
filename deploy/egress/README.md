@@ -127,6 +127,10 @@ Use a separate Compose project, a different loopback port, and empty
 directories. Do not mount production data, backups or secrets.
 
 ```sh
+docker build -t valentinvera-reviewer-egress:staging \
+  -f deploy/egress/Dockerfile deploy/egress
+docker build -t valentinvera-reviewer-ingress:staging \
+  -f deploy/egress/Dockerfile.ingress deploy/egress
 docker compose --env-file deploy/egress/staging.env.example \
   -f deploy/egress/compose.yml up -d proxy
 ```
@@ -155,11 +159,13 @@ Every container attachment uses a fixed `ipv4_address`. Each network's
 overlaps `.1`–`.10` (gateway, proxy, app, stage sink/neighbor, ingress
 ends). Do not use IPAM `aux_addresses` for those fixed IPs: on Docker 29
 that reservation collides with the matching `ipv4_address` (`Address
-already in use`). New env keys (`APP_IP`, `APP_IP_RANGE`,
-`PROXY_EGRESS_IP`, `EGRESS_IP_RANGE`, `INGRESS_IP_RANGE`,
-`INGRESS_PUBLISH_IP`, `PUBLISH_IP_RANGE`) are listed with defaults in
-`production.env.example` and `staging.env.example`. Existing networks
-must be recreated for a changed `ip_range` to take effect.
+already in use`). Production and staging pin proxy and ingress with
+`EGRESS_PROXY_IMAGE` and `EGRESS_INGRESS_IMAGE` (no host `build:`). The
+IPAM keys (`APP_IP`, `APP_IP_RANGE`, `PROXY_EGRESS_IP`, `EGRESS_IP_RANGE`,
+`INGRESS_IP_RANGE`, `INGRESS_PUBLISH_IP`, `PUBLISH_IP_RANGE`) are listed
+with defaults in `production.env.example` and `staging.env.example`.
+Existing networks must be recreated for a changed `ip_range` to take
+effect.
 
 The names in the table above are examples. The host harness does not reuse a
 name, subnet, bridge, port, or nft table that already exists, including those
@@ -238,8 +244,9 @@ or production neighbor table is flushed. Stopping the proxy is a 15 second
 observation, and the allowed GitHub path has to work again after it starts.
 
 These rows are not a production deployment. They do not prove boot, deploy, or
-startup before the tables exist. The Squid and socat images are not scanned.
-An allowed API request can still carry data out. A counter that does not move
+startup before the tables exist. The stage harness does not Trivy-scan Squid
+or socat; Deploy on `main` does before pushing those images to GHCR. An
+allowed API request can still carry data out. A counter that does not move
 is not exercised, and any case that is not `PASS` makes the harness exit
 nonzero.
 
@@ -320,14 +327,16 @@ sudo grep -qx reviewer_egress /run/valentinvera-reviewer-egress/ready
 ```
 
 Copy `deploy/egress/compose.yml` over the host compose file. Merge the new
-IP keys from `deploy/egress/production.env.example` into the host
+keys from `deploy/egress/production.env.example` into the host
 `production.env` (and `.deploy.env`) without changing the three directory
 lines: `APP_IP`, `APP_IP_RANGE`, `PROXY_EGRESS_IP`, `EGRESS_IP_RANGE`,
-`INGRESS_IP_RANGE`, `INGRESS_PUBLISH_IP`, and `PUBLISH_IP_RANGE`. The new
-compose file still mounts `/run/valentinvera-reviewer-egress` read-only at
-`/run/egress-ready`. Recreate the networks (or the whole project) so the
-`ip_range` pools apply, then start proxy, relay, and app only after the
-marker exists:
+`INGRESS_IP_RANGE`, `INGRESS_PUBLISH_IP`, `PUBLISH_IP_RANGE`, plus
+`EGRESS_PROXY_IMAGE` and `EGRESS_INGRESS_IMAGE` (and remove
+`EGRESS_IMAGE_TAG`). The new compose file still mounts
+`/run/valentinvera-reviewer-egress` read-only at `/run/egress-ready` and
+no longer builds proxy or ingress on the host. Recreate the networks (or
+the whole project) so the `ip_range` pools apply, then start proxy, relay,
+and app only after the marker exists:
 
 ```sh
 sudo docker compose --env-file /srv/apps/valentinvera-reviewer/production.env \
@@ -363,11 +372,116 @@ rollback. It removes the nft tables and restores the pre-egress app, so it is
 the wrong command for undoing only this boot change.
 
 `deploy/egress/deploy-app.sh` is what a merge to `main` runs. It keeps
-`production.env` and `.deploy.env` as the same full file, updates
-`REVIEWER_IMAGE` only, and refuses to start the app when the readiness file
-is absent. A failed health check writes the previous image back. It does not
-delete the proxy, the relay, or the tables. The backup mount stays because
-`REVIEWER_BACKUP_DIR` is part of that file.
+`production.env` and `.deploy.env` as the same full file, pulls and updates
+`REVIEWER_IMAGE`, `EGRESS_PROXY_IMAGE`, and `EGRESS_INGRESS_IMAGE` to the
+same commit SHA, and refuses to start the app when the readiness file is
+absent. Proxy and ingress containers are recreated only when their pulled
+image digests differ from the running containers. A failed health check
+writes all three previous image refs back and restores proxy, ingress, and
+app. It does not delete the networks, the tables, or run `compose down`.
+The backup mount stays because `REVIEWER_BACKUP_DIR` is part of that file.
+
+## GHCR proxy and ingress images (host migration)
+
+Do this on the production host **before** merging the Deploy change that
+builds and pushes those packages. The ForceCommand interface stays
+`valentinvera-reviewer <sha>` (one tag). The Deploy workflow builds,
+Trivy-scans, and pushes:
+
+- `ghcr.io/valentinvera/valentinvera-reviewer:<sha>`
+- `ghcr.io/valentinvera/valentinvera-reviewer-egress:<sha>`
+- `ghcr.io/valentinvera/valentinvera-reviewer-ingress:<sha>`
+
+The app package is already public and linked to this repository. Deploy
+still `docker login`s with the Actions `GITHUB_TOKEN` on stdin (same path
+as today). After the first successful push of the new packages, confirm
+they are linked to `valentinvera/valentinvera-reviewer` and set visibility
+to **public** if GitHub created them private (Package settings → Change
+visibility). Linked private packages also work with the existing login;
+public matches the app package.
+
+### 1. Snapshot
+
+```sh
+sudo cp -a /usr/local/sbin/deploy-app /var/tmp/deploy-app.prev
+sudo cp -a /srv/apps/valentinvera-reviewer/compose.yml /var/tmp/reviewer-compose.prev.yml
+sudo cp -a /srv/apps/valentinvera-reviewer/production.env /var/tmp/reviewer-production.prev.env
+sudo cp -a /srv/apps/valentinvera-reviewer/.deploy.env /var/tmp/reviewer-deploy.prev.env
+```
+
+### 2. Install the new compose file and deploy entry point
+
+From a checkout of this branch (or the packed egress bundle):
+
+```sh
+sudo install -m 0644 deploy/egress/compose.yml /srv/apps/valentinvera-reviewer/compose.yml
+sudo install -m 0755 deploy/egress/deploy-app.sh /usr/local/sbin/deploy-app
+```
+
+### 3. Production env: replace `EGRESS_IMAGE_TAG` with image refs
+
+Keep every existing key. Point proxy/ingress at the **currently running
+local tags** so Compose does not need a GHCR pull until the next Deploy:
+
+```sh
+env=/srv/apps/valentinvera-reviewer/production.env
+sudo grep -q '^EGRESS_PROXY_IMAGE=' "$env" || sudo tee -a "$env" >/dev/null <<'EOF'
+EGRESS_PROXY_IMAGE=valentinvera-reviewer-egress:1
+EGRESS_INGRESS_IMAGE=valentinvera-reviewer-ingress:1
+EOF
+# If EGRESS_IMAGE_TAG remains, remove only that line:
+sudo sed -i '/^EGRESS_IMAGE_TAG=/d' "$env"
+# Keep production.env and .deploy.env identical (inode-preserving copy):
+sudo cat "$env" | sudo tee /srv/apps/valentinvera-reviewer/.deploy.env >/dev/null
+```
+
+If the host tags are not `:1`, use the tags from
+`docker compose ... images` / `docker images` for the running proxy and
+ingress containers.
+
+Required new keys (after edit):
+
+```
+EGRESS_PROXY_IMAGE=valentinvera-reviewer-egress:1
+EGRESS_INGRESS_IMAGE=valentinvera-reviewer-ingress:1
+```
+
+Removed key: `EGRESS_IMAGE_TAG`.
+
+### 4. Verify without recreating if digests match
+
+```sh
+sudo docker compose --env-file /srv/apps/valentinvera-reviewer/production.env \
+  -f /srv/apps/valentinvera-reviewer/compose.yml config >/tmp/reviewer-compose.rendered.yml
+grep -E 'image:.*(egress|ingress|valentinvera-reviewer)' /tmp/reviewer-compose.rendered.yml
+sudo docker compose --env-file /srv/apps/valentinvera-reviewer/production.env \
+  -f /srv/apps/valentinvera-reviewer/compose.yml up -d proxy ingress
+sudo docker compose --env-file /srv/apps/valentinvera-reviewer/production.env \
+  -f /srv/apps/valentinvera-reviewer/compose.yml --profile app up -d app
+curl -fsS http://127.0.0.1:3000/health
+```
+
+### 5. After merge
+
+The next push to `main` builds/scans/pushes all three images at
+`${GITHUB_SHA}`, then SSH ForceCommand runs `deploy-app` with that one
+SHA. `deploy-app` pulls the three GHCR refs, updates the three env keys,
+recreates proxy/ingress only when digests change, rolls the app, and on
+health failure restores all three previous refs.
+
+### Host rollback (if migration fails before merge)
+
+```sh
+sudo install -m 0755 /var/tmp/deploy-app.prev /usr/local/sbin/deploy-app
+sudo cp -a /var/tmp/reviewer-compose.prev.yml /srv/apps/valentinvera-reviewer/compose.yml
+sudo cp -a /var/tmp/reviewer-production.prev.env /srv/apps/valentinvera-reviewer/production.env
+sudo cp -a /var/tmp/reviewer-deploy.prev.env /srv/apps/valentinvera-reviewer/.deploy.env
+sudo docker compose --env-file /srv/apps/valentinvera-reviewer/production.env \
+  -f /srv/apps/valentinvera-reviewer/compose.yml up -d proxy ingress
+sudo docker compose --env-file /srv/apps/valentinvera-reviewer/production.env \
+  -f /srv/apps/valentinvera-reviewer/compose.yml --profile app up -d app
+curl -fsS http://127.0.0.1:3000/health
+```
 
 Rollback of the filter itself is `host-rules.sh rollback --confirm-stopped`
 for one named table. It refuses while a container is still running on the
