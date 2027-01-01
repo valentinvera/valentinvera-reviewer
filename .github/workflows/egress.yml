@@ -18,7 +18,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Run secret-free static harness checks
         run: deploy/egress/test-egress.sh
