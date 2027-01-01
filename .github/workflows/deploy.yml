@@ -41,10 +41,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Load the image and scan it before any registry push. provenance is off
+      # Load each image and scan it before any registry push. provenance is off
       # because the docker exporter cannot load an attestation manifest list;
-      # the following push publishes this scanned image, not a second build.
-      - uses: docker/build-push-action@v7
+      # the following push publishes these scanned images, not a second build.
+      - name: Build app image
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64
@@ -56,15 +57,15 @@ jobs:
           # restore a previous apt upgrade layer. The deps stage stays cached.
           build-args: |
             OS_SECURITY_REVISION=${{ github.run_id }}-${{ github.run_attempt }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=app
+          cache-to: type=gha,mode=max,scope=app
           labels: |
             org.opencontainers.image.title=valentinvera-reviewer
             org.opencontainers.image.description=GitHub App that reviews pull requests
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ github.sha }}
-      - name: Scan image before push
+      - name: Scan app image before push
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: valentinvera-reviewer:candidate
@@ -73,13 +74,69 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           vuln-type: os,library
-      - name: Push scanned image
+      - name: Build egress proxy image
+        uses: docker/build-push-action@v7
+        with:
+          context: deploy/egress
+          file: deploy/egress/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          tags: valentinvera-reviewer-egress:candidate
+          cache-from: type=gha,scope=egress
+          cache-to: type=gha,mode=max,scope=egress
+          labels: |
+            org.opencontainers.image.title=valentinvera-reviewer-egress
+            org.opencontainers.image.description=CONNECT egress proxy for valentinvera-reviewer
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.sha }}
+      - name: Scan egress proxy image before push
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: valentinvera-reviewer-egress:candidate
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          vuln-type: os,library
+      - name: Build ingress image
+        uses: docker/build-push-action@v7
+        with:
+          context: deploy/egress
+          file: deploy/egress/Dockerfile.ingress
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          tags: valentinvera-reviewer-ingress:candidate
+          cache-from: type=gha,scope=ingress
+          cache-to: type=gha,mode=max,scope=ingress
+          labels: |
+            org.opencontainers.image.title=valentinvera-reviewer-ingress
+            org.opencontainers.image.description=Loopback ingress relay for valentinvera-reviewer
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.sha }}
+      - name: Scan ingress image before push
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: valentinvera-reviewer-ingress:candidate
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          vuln-type: os,library
+      - name: Push scanned images
         run: |
-          image="ghcr.io/valentinvera/valentinvera-reviewer"
-          docker tag valentinvera-reviewer:candidate "${image}:${GITHUB_SHA}"
-          docker tag valentinvera-reviewer:candidate "${image}:latest"
-          docker push "${image}:${GITHUB_SHA}"
-          docker push "${image}:latest"
+          for name in valentinvera-reviewer valentinvera-reviewer-egress valentinvera-reviewer-ingress; do
+            image="ghcr.io/valentinvera/${name}"
+            docker tag "${name}:candidate" "${image}:${GITHUB_SHA}"
+            docker tag "${name}:candidate" "${image}:latest"
+            docker push "${image}:${GITHUB_SHA}"
+            docker push "${image}:latest"
+          done
 
   deploy:
     needs: build

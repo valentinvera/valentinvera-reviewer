@@ -6,10 +6,7 @@ name: ${EGRESS_PROJECT_NAME:-valentinvera-reviewer}
 
 services:
   proxy:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: valentinvera-reviewer-egress:${EGRESS_IMAGE_TAG:-1}
+    image: ${EGRESS_PROXY_IMAGE:?set EGRESS_PROXY_IMAGE}
     read_only: true
     cap_drop:
       - ALL
@@ -72,10 +69,7 @@ services:
     restart: unless-stopped
 
   ingress:
-    build:
-      context: .
-      dockerfile: Dockerfile.ingress
-    image: valentinvera-reviewer-ingress:${EGRESS_IMAGE_TAG:-1}
+    image: ${EGRESS_INGRESS_IMAGE:?set EGRESS_INGRESS_IMAGE}
     read_only: true
     cap_drop:
       - ALL

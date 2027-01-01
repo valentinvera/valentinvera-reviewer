@@ -157,19 +157,38 @@ grep -F -q 'cat "$tmp" > "$env_file"' "$root/deploy-app.sh" || fail "deploy-app 
 
 cat > "$work/bin/docker" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$*" >> "$DOCKER_LOG"
 if [ "$1" = login ] || [ "$1" = pull ]; then
+  exit 0
+fi
+if [ "$1" = image ] && [ "$2" = inspect ]; then
+  ref=$4
+  if [ "$3" = "-f" ]; then
+    ref=$5
+  fi
+  printf 'sha256:%s\n' "$(printf '%s' "$ref" | sha256sum | awk '{ print $1 }')"
+  exit 0
+fi
+if [ "$1" = inspect ]; then
+  # No running containers in the stub: leave Image empty.
+  printf '\n'
   exit 0
 fi
 if [ "$1" = compose ]; then
   printf '%s\n' "$*" >> "$COMPOSE_LOG"
+  if [ "$2" = ps ]; then
+    exit 0
+  fi
   exit 0
 fi
 exit 0
 EOF
 chmod 0755 "$work/bin/docker"
 COMPOSE_LOG="$work/compose.log"
-export COMPOSE_LOG
+DOCKER_LOG="$work/docker.log"
+export COMPOSE_LOG DOCKER_LOG
 : > "$COMPOSE_LOG"
+: > "$DOCKER_LOG"
 cat > "$work/bin/curl" <<'EOF'
 #!/bin/sh
 printf 'ok\n'
@@ -191,13 +210,26 @@ SUDO_LOG="$work/sudo.log"
 export SUDO_LOG
 : > "$SUDO_LOG"
 
+grep -q '^EGRESS_PROXY_IMAGE=' "$app/production.env" || fail "example env has no EGRESS_PROXY_IMAGE"
+grep -q '^EGRESS_INGRESS_IMAGE=' "$app/production.env" || fail "example env has no EGRESS_INGRESS_IMAGE"
+if grep -q '^EGRESS_IMAGE_TAG=' "$app/production.env"; then
+  fail "example env still has EGRESS_IMAGE_TAG"
+fi
+
 PATH="$work/bin:$PATH" APP_DIR="$app" EGRESS_RULES="$root/host-rules.sh" EGRESS_DOCKER="$work/bin/docker" EGRESS_CURL="$work/bin/curl" \
   EGRESS_READY_DIR="$work/ready" EGRESS_NFT="$work/bin/nft" EGRESS_IP="$work/bin/ip" EGRESS_LOCK_DIR="$work/lock" \
   "$root/deploy-app.sh" abcdef1 >"$work/deploy.out"
 grep -q 'deployed ghcr.io/valentinvera/valentinvera-reviewer:abcdef1' "$work/deploy.out" || fail "deploy did not report the new image"
 grep -q -- "-n $root/host-rules.sh install --before-bridges" "$SUDO_LOG" || fail "deploy did not sudo -n the egress install"
+grep -q 'pull ghcr.io/valentinvera/valentinvera-reviewer:abcdef1' "$DOCKER_LOG" || fail "deploy did not pull the app image"
+grep -q 'pull ghcr.io/valentinvera/valentinvera-reviewer-egress:abcdef1' "$DOCKER_LOG" || fail "deploy did not pull the proxy image"
+grep -q 'pull ghcr.io/valentinvera/valentinvera-reviewer-ingress:abcdef1' "$DOCKER_LOG" || fail "deploy did not pull the ingress image"
 new_image=$(awk -F= '$1=="REVIEWER_IMAGE"{print substr($0,index($0,"=")+1)}' "$app/production.env")
+new_proxy=$(awk -F= '$1=="EGRESS_PROXY_IMAGE"{print substr($0,index($0,"=")+1)}' "$app/production.env")
+new_ingress=$(awk -F= '$1=="EGRESS_INGRESS_IMAGE"{print substr($0,index($0,"=")+1)}' "$app/production.env")
 [ "$new_image" = "ghcr.io/valentinvera/valentinvera-reviewer:abcdef1" ] || fail "production image was not updated"
+[ "$new_proxy" = "ghcr.io/valentinvera/valentinvera-reviewer-egress:abcdef1" ] || fail "proxy image was not updated"
+[ "$new_ingress" = "ghcr.io/valentinvera/valentinvera-reviewer-ingress:abcdef1" ] || fail "ingress image was not updated"
 [ "$(stat -c '%i' "$app/production.env")" = "$env_inode" ] || fail "production.env inode changed"
 [ "$(stat -c '%a' "$app/production.env")" = "$env_mode" ] || fail "production.env mode changed"
 [ "$(stat -c '%i' "$app/.deploy.env")" = "$deploy_inode" ] || fail ".deploy.env inode changed"
@@ -208,6 +240,9 @@ grep -q '^PROXY_IP=172.30.208.2$' "$app/.deploy.env" || fail "proxy address was 
 grep -q '^EGRESS_PROJECT_NAME=valentinvera-reviewer$' "$app/.deploy.env" || fail "compose project was dropped"
 if grep -q '^IMAGE_TAG=' "$app/.deploy.env"; then
   fail "deploy wrote an IMAGE_TAG env"
+fi
+if grep -q '^EGRESS_IMAGE_TAG=' "$app/.deploy.env"; then
+  fail "deploy kept EGRESS_IMAGE_TAG"
 fi
 awk '
   / up -d proxy ingress$/ { proxy = NR }
@@ -236,6 +271,7 @@ chmod 0755 "$work/bin/curl"
 CURL_COUNT="$work/curl.count"
 export CURL_COUNT
 : > "$COMPOSE_LOG"
+: > "$DOCKER_LOG"
 : > "$SUDO_LOG"
 printf '%s\n' 'token' | PATH="$work/bin:$PATH" APP_DIR="$app" EGRESS_RULES="$root/host-rules.sh" EGRESS_DOCKER="$work/bin/docker" EGRESS_CURL="$work/bin/curl" \
   EGRESS_READY_DIR="$work/ready" EGRESS_NFT="$work/bin/nft" EGRESS_IP="$work/bin/ip" EGRESS_LOCK_DIR="$work/lock" \
@@ -245,16 +281,21 @@ printf '%s\n' 'token' | PATH="$work/bin:$PATH" APP_DIR="$app" EGRESS_RULES="$roo
 grep -q -- "-n $root/host-rules.sh install --before-bridges" "$SUDO_LOG" || fail "force-command deploy did not sudo -n the egress install"
 grep -q 'deployed ghcr.io/valentinvera/valentinvera-reviewer:abcdef3' "$work/ssh.out" || fail "force-command deploy did not report the image"
 ssh_image=$(awk -F= '$1=="REVIEWER_IMAGE"{print substr($0,index($0,"=")+1)}' "$app/production.env")
+ssh_proxy=$(awk -F= '$1=="EGRESS_PROXY_IMAGE"{print substr($0,index($0,"=")+1)}' "$app/production.env")
+ssh_ingress=$(awk -F= '$1=="EGRESS_INGRESS_IMAGE"{print substr($0,index($0,"=")+1)}' "$app/production.env")
 [ "$ssh_image" = "ghcr.io/valentinvera/valentinvera-reviewer:abcdef3" ] || fail "force-command deploy did not keep the new image"
+[ "$ssh_proxy" = "ghcr.io/valentinvera/valentinvera-reviewer-egress:abcdef3" ] || fail "force-command deploy did not keep the proxy image"
+[ "$ssh_ingress" = "ghcr.io/valentinvera/valentinvera-reviewer-ingress:abcdef3" ] || fail "force-command deploy did not keep the ingress image"
 if SSH_ORIGINAL_COMMAND='other abcdef4' "$root/deploy-app.sh" >/dev/null 2>"$work/ssh-refuse.err"; then
   fail "a foreign command was accepted"
 fi
 grep -q 'refusing command' "$work/ssh-refuse.err" || fail "foreign command was not refused"
 
-# A failed health check restores the previous image and does not leave the new one.
+# A failed health check restores the previous images and does not leave the new ones.
 printf '%s\n' '#!/bin/sh' 'exit 1' > "$work/bin/curl"
 chmod 0755 "$work/bin/curl"
 : > "$COMPOSE_LOG"
+: > "$DOCKER_LOG"
 if PATH="$work/bin:$PATH" APP_DIR="$app" EGRESS_RULES="$root/host-rules.sh" EGRESS_DOCKER="$work/bin/docker" EGRESS_CURL="$work/bin/curl" \
   EGRESS_READY_DIR="$work/ready" EGRESS_NFT="$work/bin/nft" EGRESS_IP="$work/bin/ip" EGRESS_LOCK_DIR="$work/lock" \
   EGRESS_HEALTH_ATTEMPTS=2 EGRESS_HEALTH_SLEEP=0 \
@@ -263,10 +304,19 @@ then
   fail "a failed health check was treated as a deploy"
 fi
 restored=$(awk -F= '$1=="REVIEWER_IMAGE"{print substr($0,index($0,"=")+1)}' "$app/production.env")
+restored_proxy=$(awk -F= '$1=="EGRESS_PROXY_IMAGE"{print substr($0,index($0,"=")+1)}' "$app/production.env")
+restored_ingress=$(awk -F= '$1=="EGRESS_INGRESS_IMAGE"{print substr($0,index($0,"=")+1)}' "$app/production.env")
 [ "$restored" = "ghcr.io/valentinvera/valentinvera-reviewer:abcdef3" ] || fail "rollback did not restore the previous image: $restored"
+[ "$restored_proxy" = "ghcr.io/valentinvera/valentinvera-reviewer-egress:abcdef3" ] || fail "rollback did not restore the proxy image"
+[ "$restored_ingress" = "ghcr.io/valentinvera/valentinvera-reviewer-ingress:abcdef3" ] || fail "rollback did not restore the ingress image"
 cmp "$app/production.env" "$app/.deploy.env" || fail "rollback left .deploy.env different from production.env"
-grep -q 'restoring ghcr.io/valentinvera/valentinvera-reviewer:abcdef3' "$work/rollback.err" || fail "rollback did not name the previous image"
+grep -q 'restoring ghcr.io/valentinvera/valentinvera-reviewer:abcdef3 ghcr.io/valentinvera/valentinvera-reviewer-egress:abcdef3 ghcr.io/valentinvera/valentinvera-reviewer-ingress:abcdef3' "$work/rollback.err" || fail "rollback did not name the previous images"
 grep -q "^REVIEWER_BACKUP_DIR=$app/backups$" "$app/production.env" || fail "rollback dropped the backup directory"
+awk '
+  / up -d proxy ingress$/ { proxy = NR }
+  / --profile app up -d app$/ { app = NR }
+  END { if (!(proxy > 0 && app > proxy)) exit 1 }
+' "$COMPOSE_LOG" || fail "rollback did not restore proxy before the app"
 
 if grep -q 'scp ' "$root/../../.github/workflows/deploy.yml"; then
   fail "the deploy workflow still copies a script over ssh"
@@ -274,6 +324,10 @@ fi
 grep -q 'valentinvera-reviewer ${GITHUB_SHA}' "$root/../../.github/workflows/deploy.yml" || fail "the deploy command is not the force-command app and sha"
 grep -q 'echo "$GITHUB_TOKEN" | ssh' "$root/../../.github/workflows/deploy.yml" || fail "the deploy token is not on stdin"
 grep -q 'StrictHostKeyChecking=yes' "$root/../../.github/workflows/deploy.yml" || fail "ssh host checking was removed"
+grep -q 'valentinvera-reviewer-egress:candidate' "$root/../../.github/workflows/deploy.yml" || fail "deploy workflow does not build the egress image"
+grep -q 'valentinvera-reviewer-ingress:candidate' "$root/../../.github/workflows/deploy.yml" || fail "deploy workflow does not build the ingress image"
+grep -q 'file: deploy/egress/Dockerfile.ingress' "$root/../../.github/workflows/deploy.yml" || fail "deploy workflow missing ingress Dockerfile"
+grep -c 'aquasecurity/trivy-action' "$root/../../.github/workflows/deploy.yml" | grep -qx 3 || fail "deploy workflow does not Trivy-scan all three images"
 
 host_root="$root/../host"
 sudoers="$host_root/sudoers.d/valentinvera-reviewer-egress"

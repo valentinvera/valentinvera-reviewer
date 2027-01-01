@@ -451,7 +451,8 @@ cp "$root/testdata/fixture.js" "$root/testdata/client.js" "$root/testdata/health
 mkdir -p "$work/dns"
 cat > "$work/env" <<EOF
 EGRESS_PROJECT_NAME=vvrstabcdef
-EGRESS_IMAGE_TAG=sabcdef
+EGRESS_PROXY_IMAGE=valentinvera-reviewer-egress:sabcdef
+EGRESS_INGRESS_IMAGE=valentinvera-reviewer-ingress:sabcdef
 REVIEWER_BIND_PORT=20375
 REVIEWER_IMAGE=oven/bun:1.4.5
 REVIEWER_DATA_DIR=$work/empty
@@ -493,10 +494,17 @@ DNS_SINK_IP=172.30.143.9
 NEIGHBOR_IP=172.30.143.8
 IDLE_MS=310000
 EOF
+if grep -Eq '^[[:space:]]*build:' "$root/compose.yml"; then
+  fail "production compose still builds images on the host"
+fi
+grep -q 'EGRESS_PROXY_IMAGE' "$root/compose.yml" || fail "production compose missing EGRESS_PROXY_IMAGE"
+grep -q 'EGRESS_INGRESS_IMAGE' "$root/compose.yml" || fail "production compose missing EGRESS_INGRESS_IMAGE"
 sudo docker compose --env-file "$work/env" -f "$root/compose.yml" -f "$root/compose.test.yml" config > "$work/render.yml"
 grep -q 'internal: true' "$work/render.yml" || fail "rendered network is not internal"
 grep -q 'host_ip: 127.0.0.1' "$work/render.yml" || fail "loopback publish missing"
 grep -q 'published: "20375"' "$work/render.yml" || fail "stage port missing"
+grep -q 'valentinvera-reviewer-egress:sabcdef' "$work/render.yml" || fail "proxy image pin missing"
+grep -q 'valentinvera-reviewer-ingress:sabcdef' "$work/render.yml" || fail "ingress image pin missing"
 if grep -q 'NET_BIND_SERVICE\|network_mode: host\|docker.sock\|user: "0:0"\|user: 0:0' "$work/render.yml"; then
   fail "rendered compose weakens the fixture"
 fi
