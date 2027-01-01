@@ -15,7 +15,7 @@ services:
       - "loop.test:127.0.0.1"
 
   fixture:
-    image: oven/bun:1.4.4
+    image: oven/bun:1.4.5
     user: "10001:10001"
     read_only: true
     cap_drop:
@@ -42,7 +42,7 @@ services:
     restart: "no"
 
   client:
-    image: oven/bun:1.4.4
+    image: oven/bun:1.4.5
     user: "10001:10001"
     read_only: true
     cap_drop:
@@ -82,7 +82,7 @@ services:
       - dns
 
   dns:
-    image: oven/bun:1.4.4
+    image: oven/bun:1.4.5
     user: "10001:10001"
     read_only: true
     cap_drop:
@@ -111,7 +111,7 @@ services:
 
   neighbor:
     profiles: ["oracle"]
-    image: oven/bun:1.4.4
+    image: oven/bun:1.4.5
     user: "10001:10001"
     read_only: true
     cap_drop:
