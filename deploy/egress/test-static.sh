@@ -561,7 +561,15 @@ assert sink["sysctls"]["net.ipv4.ip_unprivileged_port_start"] == "0"
 assert set(sink["networks"]) == {"app"}
 PY
 sed 's/^INGRESS_LISTEN_PORT=8080/INGRESS_LISTEN_PORT=3000/' "$work/env" > "$work/prod.env"
-sudo docker compose --profile app --env-file "$work/prod.env" -f "$root/compose.yml" config --format json > "$work/prod.json"
+if [ -e "$root/.env" ]; then
+  fail "deploy/egress/.env must not exist in the checkout"
+fi
+: > "$root/.env"
+if ! sudo docker compose --profile app --env-file "$work/prod.env" -f "$root/compose.yml" config --format json > "$work/prod.json"; then
+  rm -f "$root/.env"
+  fail "production compose config failed"
+fi
+rm -f "$root/.env"
 python3 - "$work/prod.json" <<'PY' || fail "production ingress topology is wrong"
 import json, sys
 cfg = json.load(open(sys.argv[1]))
@@ -592,6 +600,24 @@ assert ingress["networks"]["ingress"]["ipv4_address"] == "172.30.145.2"
 assert ingress["networks"]["publish"]["ipv4_address"] == "172.30.146.2"
 assert app["dns"] == ["127.0.0.1"], app.get("dns")
 assert "dns" not in cfg["services"]
+env = app.get("environment") or {}
+assert env.get("PORT") == "3000", env
+assert env.get("HOST") == "0.0.0.0", env
+assert env.get("PUBLIC_URL") == "https://api.valentinvera.dev", env
+assert env.get("DATABASE_PATH") == "/app/data/reviewer.db", env
+assert env.get("GITHUB_PRIVATE_KEY_PATH") == "/app/secrets/valentinvera-reviewer.pem", env
+assert env.get("BACKUP_DIR") == "/backups", env
+assert env.get("TMPDIR") == "/tmp", env
+assert env.get("EGRESS_REQUIRED") == "1", env
+# compose config inlines env_file into environment; the source file is asserted below.
+hc = app.get("healthcheck") or {}
+test = hc.get("test") or []
+assert any("127.0.0.1:3000/health" in str(part) for part in test), test
+assert any("HTTPS_PROXY=" in str(part) for part in test), test
+assert str(hc.get("interval", "")).startswith("30") or hc.get("interval") == 30000000000, hc
+assert str(hc.get("timeout", "")).startswith("5") or hc.get("timeout") == 5000000000, hc
+assert int(hc.get("retries", 0)) == 3, hc
+assert str(hc.get("start_period", "")).startswith("40") or hc.get("start_period") == 40000000000, hc
 mounts = app.get("volumes") or []
 ready = False
 for item in mounts:
@@ -601,6 +627,12 @@ for item in mounts:
         ready = True
 assert ready, mounts
 PY
+grep -q 'env_file:' "$root/compose.yml" || fail "production compose missing env_file"
+grep -q 'PUBLIC_URL: https://api.valentinvera.dev' "$root/compose.yml" || fail "production compose missing PUBLIC_URL"
+grep -q 'start_period: 40s' "$root/compose.yml" || fail "production compose missing healthcheck start_period"
+if git -C "$root/../.." ls-files --error-unmatch deploy/egress/.env >/dev/null 2>&1; then
+  fail ".env must not be tracked"
+fi
 
 echo "== ingress relay"
 cat > "$work/socat" <<'EOF'

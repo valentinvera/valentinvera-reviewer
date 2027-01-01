@@ -347,9 +347,11 @@ curl -fsS http://127.0.0.1:3000/health
 ```
 
 The running app image checks the marker only after it is rebuilt with this
-entrypoint. Until then, the unit order is the gate. Keep the host healthcheck
-that unsets `HTTPS_PROXY`, `HTTP_PROXY`, and `ALL_PROXY` for the loopback
-`/health` request. Do not set `NO_PROXY`.
+entrypoint. Until then, the unit order is the gate. The app healthcheck in
+`compose.yml` unsets `HTTPS_PROXY`, `HTTP_PROXY`, and `ALL_PROXY` for the
+loopback `/health` fetch. Do not set `NO_PROXY`. Keep the host-managed
+`.env` next to `compose.yml` (GitHub App / AI / queue secrets); it is never
+committed.
 
 `nftables.service` is disabled on the host and `netfilter-persistent` is not
 installed. Do not enable either. This unit loads `inet reviewer_egress` and
@@ -411,9 +413,14 @@ sudo cp -a /srv/apps/valentinvera-reviewer/.deploy.env /var/tmp/reviewer-deploy.
 
 ### 2. Install the new compose file and deploy entry point
 
-From a checkout of this branch (or the packed egress bundle):
+From a checkout of this branch (or the packed egress bundle). The repo
+`compose.yml` is the source of truth for the app service (including
+`env_file: .env`, non-secret app environment, and the bun `/health`
+healthcheck) except image refs. Do **not** overwrite or delete the host
+`/srv/apps/valentinvera-reviewer/.env`.
 
 ```sh
+sudo test -f /srv/apps/valentinvera-reviewer/.env
 sudo install -m 0644 deploy/egress/compose.yml /srv/apps/valentinvera-reviewer/compose.yml
 sudo install -m 0755 deploy/egress/deploy-app.sh /usr/local/sbin/deploy-app
 ```
